@@ -7,7 +7,6 @@ cd "$SCRIPT_DIR"
 GAME_DIR="$HOME/Library/Application Support/Steam/steamapps/common/Cities_Skylines/Cities.app/Contents/Resources/Data/Managed"
 HARMONY_DLL="$HOME/Library/Application Support/Colossal Order/Cities_Skylines/Addons/Mods/1680642819/0Harmony.dll"
 ORIGINAL_MNC="$HOME/Library/Application Support/Steam/steamapps/workshop/content/255710/3814019901/MoreNetworkCapacity.dll"
-CECIL_DLL="/Library/Frameworks/Mono.framework/Versions/6.12.0/lib/mono/gac/Mono.Cecil/0.11.1.0__0738eb9f132ed756/Mono.Cecil.dll"
 
 MOD_NAME="MoreNodesSegments"
 MOD_DIR="$HOME/Library/Application Support/Colossal Order/Cities_Skylines/Addons/Mods/$MOD_NAME"
@@ -16,13 +15,6 @@ OLD_MOD_DIR="$HOME/Library/Application Support/Colossal Order/Cities_Skylines/Ad
 echo "=========================================================="
 echo "🚀 Building $MOD_NAME (More Nodes/Segments v5.1.18 by NgocDuy)..."
 echo "=========================================================="
-
-# 0. Compile and run test suite (DISABLED FOR QUICK FIX)
-# echo "0️⃣ Running Test Suite before build..."
-# mcs -r:"$CECIL_DLL" run_tests.cs -out:run_tests.exe
-# MONO_PATH=".:$MONO_PATH" mono run_tests.exe
-# echo "✅ Test Suite passed 100%."
-echo "0️⃣ Skipping test suite for quick build..."
 
 # 1. Use clean, stable core engine (MoreNetworkCapacity.Core.dll v1.0.19 from stable depot)
 echo "1️⃣ Using stable core engine (MoreNetworkCapacity.Core.dll v1.0.19)..."

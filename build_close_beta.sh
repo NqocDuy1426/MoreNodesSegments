@@ -5,18 +5,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
 GAME_DIR="$HOME/Library/Application Support/Steam/steamapps/common/Cities_Skylines/Cities.app/Contents/Resources/Data/Managed"
-CECIL_DLL="/Library/Frameworks/Mono.framework/Versions/6.12.0/lib/mono/gac/Mono.Cecil/0.11.1.0__0738eb9f132ed756/Mono.Cecil.dll"
 
 echo "=========================================================="
 echo "🚀 Building More Nodes/Segments [Close Beta] v5.1.18..."
 echo "=========================================================="
-
-# 0. Compile and run test suite (DISABLED FOR QUICK FIX)
-# echo "0️⃣ Running Test Suite..."
-# mcs -r:"$CECIL_DLL" run_tests.cs -out:run_tests.exe
-# MONO_PATH=".:$MONO_PATH" mono run_tests.exe
-# echo "✅ Test Suite passed 100%."
-echo "0️⃣ Skipping test suite for quick build..."
 
 # 1. Compile MoreNodesSegmentsBeta.dll
 echo "1️⃣ Compiling MoreNodesSegmentsBeta.dll..."
