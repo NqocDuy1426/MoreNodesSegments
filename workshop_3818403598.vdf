@@ -5,36 +5,45 @@
 	"contentfolder"		"/Users/nqocduy/CS_MoreNetworkCapacity_Renew/content"
 	"previewfile"		"/Users/nqocduy/CS_MoreNetworkCapacity_Renew/preview-image.png"
 	"visibility"		"0"
-	"title"		"More Nodes/Segments v5.1.17"
-	"description"		"[h1]🚀 WHAT'S NEW IN v5.1.17 (PATCH 1.21.2-f5 COMPATIBILITY UPDATE) 🚀[/h1]
+	"title"		"More Nodes/Segments v5.1.18"
+	"description"		"[h1]🚀 WHAT'S NEW IN v5.1.18 (HOTFIX UPDATE) 🚀[/h1]
 [list]
-[*] [b]Full Official Compatibility with Cities: Skylines 1.21.2-f5:[/b]
-    Fully verified and optimized for the latest official game release (v1.21.2-f5). Adapts seamlessly to engine-level data structure updates and 64-bit enum bitmasks while maintaining 100% backward savegame compatibility.
+[*] [b]Critical Fix for Loading Screen Mod (LSM/LSMR) Hang on 64K Saves:[/b]
+    Completely eliminates the game hang / freeze during savegame loading on cities with 64K expanded networks.
+    - Synchronized [i]NetManagerDeserializeState[/i] in the deserialization prefix so the engine properly recognizes expanded saves before reading node/segment buffers.
+    - Guaranteed pre-expanded 65,024-element buffer capacities for [i]NetManager.m_nodes[/i] and [i]m_segments[/i] on expanded saves, preventing truncated network loads.
+[*] [b]SafeTailDeserialize Stream Boundary Shield:[/b]
+    Added upper-bound verification on stream segment entries to protect against stream pointer misalignment and prevent runaway EOF loops that drained remaining save bytes.
+    - Auto-rebuilds network FreeLists and updates loop limits immediately upon completing network deserialization.
+[*] [b]Main-Thread Deadlock Guard:[/b]
+    Armored [i]UnlockManager.Data.Deserialize[/i] and [i]ColossalFramework.Threading.Task.Wait[/i] against main-thread dispatch deadlocks, ensuring smooth, uninterrupted level loading.
+[/list]
+
+[hr][/hr]
+
+[h1]🚀 PREVIOUS KEY MILESTONES (v5.1.4 - v5.1.17) 🚀[/h1]
+[list]
+[*] [b]Full Official Compatibility with Cities: Skylines 1.21.2-f5 (v5.1.17):[/b]
+    Verified and optimized for the latest official game release. Adapts seamlessly to engine-level data structure updates and 64-bit enum bitmasks while maintaining 100% backward savegame compatibility.
 [*] [b]GeneratedScrollPanel UI Rendering Armor:[/b]
-    Armors the game's native toolbar and scroll panels (Roads, Electricity, Water, Public Transport, and all service categories) against third-party UI exceptions, guaranteeing that all network assets, road variations, and tool buttons always render reliably and completely without disappearing.
+    Armors the game's native toolbar and scroll panels (Roads, Electricity, Water, Public Transport, and all service categories) against UI exceptions, guaranteeing that all network assets, road variations, and tool buttons always render reliably without disappearing.
 [*] [b]SafeTailDeserialize Stream Alignment (v5.1.12-v5.1.14):[/b]
     Advanced CIL transpiler grafting for [i]NetManager.Data.Deserialize[/i], eliminating savegame load hangs, stream byte alignment shifts, and desync when loading 65,536-capacity cities.
 [*] [b]FPS Booster & Loading Screen Mod Revisited Full Synergy:[/b]
     Full compatibility with PatchLoader, BehaviourUpdater, and modern 64-bit modding frameworks. Eliminates JIT instruction mismatches and protects macOS and Windows environments.
 [*] [b]NetGrid Cycle Immunity & Spatial Sanitizer:[/b]
     Safeguards the 72,900 spatial grid cells against circular linked-list references, ensuring instant mouse raycasting for TM:PE junction selection, lane connectors, and transit line placement.
-[*] [b]EightyOne2 Electricity Shield & Universal Public Transport Armor:[/b]
-    Eliminates power distribution edge cases in 81-tile regional metropolises and transit terminal vehicle pathfinding despawns.
+[*] [b]Simulation Thread Immunity (EightyOne2 Electricity Shield):[/b]
+    Permanently eliminates [i]DivideByZeroException[/i] during power/water distribution in large 81-tile cities via CIL transpiler [b]SafeDivUn[/b] & Harmony exception barrier.
+[*] [b]Universal Transit Armor & Smooth Physics:[/b]
+    Dynamic multi-tier terminal radius and optimized simulation loops preventing vehicle despawns and stuttering.
+[*] [b]64K Stop Node Armor for TLM:[/b]
+    Eliminates array boundary exceptions when citizens board transit at extended nodes (Node IDs >= 32,768).
 [/list]
 
 [hr][/hr]
 
-[h1]🚀 PREVIOUS KEY MILESTONES (v5.1.4 - v5.1.16) 🚀[/h1]
-[list]
-[*] [b]NetGrid Cycle Immunity & TM:PE RayCast Armor:[/b] Sanitizes all 72,900 spatial cells, eliminating [code]Invalid list detected![/code] loops and restoring instant mouse raycasting for junction tools, bus stop placement, and transport lines.
-[*] [b]Simulation Thread Immunity (EightyOne2 Shield):[/b] Transpiler [b]SafeDivUn[/b] & Harmony barrier permanently eliminating [i]DivideByZeroException[/i] during power/water distribution in 81-tile cities.
-[*] [b]Universal Transit Armor & Smooth Physics:[/b] Dynamic multi-tier terminal radius and optimized simulation loops preventing vehicle despawns and stuttering.
-[*] [b]64K Stop Node Armor for TLM:[/b] Eliminates array boundary exceptions when citizens board transit at extended nodes.
-[/list]
-
-[hr][/hr]
-
-[h1]MORE NODES/SEGMENTS v5.1.17[/h1]
+[h1]MORE NODES/SEGMENTS v5.1.18[/h1]
 [b]The Definitive 64K Network Limit Breaker for Cities: Skylines[/b]
 [i]Fully rewritten, optimized, and stabilized by NgocDuy[/i]
 
@@ -44,7 +53,7 @@
 Have you ever hit the infamous [b]'Cannot create more objects of this type'[/b] limit while building your dream metropolis?
 Vanilla Cities: Skylines caps your road and transit networks at ~32,000 nodes and segments.
 
-[b]More Nodes/Segments v5.1.17[/b] safely expands your game internal network limits to [b]65,536 (64K) Nodes and Segments[/b] - giving you double the building freedom!
+[b]More Nodes/Segments v5.1.18[/b] safely expands your game internal network limits to [b]65,536 (64K) Nodes and Segments[/b] - giving you double the building freedom!
 
 Unlike unstable legacy experimental versions that caused fatal crashes and corrupted traffic, [b]More Nodes/Segments[/b] is engineered from the ground up for [b]maximum stability, accurate traffic simulation, and zero data loss.[/b]
 
@@ -114,5 +123,9 @@ Source code is fully open-source and actively maintained on GitHub:
 
 [hr][/hr]
 [i]Developed with precision and care for the Cities: Skylines community by NgocDuy.[/i]"
-	"changenote"		"v5.1.17: Full official compatibility with Cities: Skylines 1.21.2-f5. GeneratedScrollPanel UI rendering armor (guarantees roads and service panels always display), SafeTailDeserialize 65K stream alignment, FPS Booster synergy, NetGrid cycle immunity."
+	"changenote"		"v5.1.18 Hotfix & Stability Update:
+- Fixed Save-time PathUnit stream corruption & transit loop collapse: replaced 1.5s WaitForAllPaths timeout with progress-based active drain waiting (30s stall / 600s cap + 60s lock wait) while PathFind workers finish.
+- Expanded Transport Lines (1,024+ lines): added TransportManager.SimulationStepImpl 256-frame cadence stepping for line IDs >= 256, UI loop limit transpilers, AutoLineBudget starved-line recovery & ImprovedPublicTransport3 expanded capacity compatibility.
+- Fixed Loading Screen Mod (LSM) loading hang on 64K expanded savegames (NetManager buffer pre-expansion, SafeTail stream alignment protection & UnlockManager main thread deadlock guard).
+- TM:PE building ID bounds clamping & non-allocating MoreProps grid sanitization step."
 }

@@ -9,14 +9,16 @@
 	"description"		"[h1]More Nodes/Segments [Close Beta - Friends Only][/h1]
 [b]Bản thử nghiệm kín dành riêng cho bạn bè và cộng tác viên thử nghiệm.[/b]
 
-[h2]Cập nhật Close Beta v5.1.17:[/h2]
-- [b]Khắc phục hoàn toàn lỗi không hiển thị danh sách đường (Roads panel) & lỗi FindIt ModException:[/b]
-  + Làm sạch Assembly-CSharp.dll khỏi enum field không hợp lệ (loại bỏ triệt để 119 cảnh báo Unsupported enum type).
-  + Khắc phục xung đột kiểu dữ liệu 64-bit ModderPackBitMask trong FindIt.dll: vô hiệu hóa an toàn CreateButtonPatch.Init (nguyên nhân gây crash ShowAssetsThatShouldBeShown làm mất danh sách đường) và CheckCCP.
-  + Thêm Harmony Prefix Shield cho FindIt.CreateButtonPatch.Init và FindIt.Asset.CheckCCP trong More Nodes/Segments, bảo vệ danh sách đường trong mọi tình huống.
-  + Danh sách đường và toàn bộ các panel dịch vụ khác hiển thị ổn định 100%.
+[h2]Cập nhật Close Beta v5.1.18:[/h2]
+- [b]Khắc phục triệt để lỗi treo game trong quá trình tải với Loading Screen Mod (LSM) trên savegame 64K:[/b]
+  + Đồng bộ hóa trạng thái tải save mở rộng (NetManagerDeserializeState) và cấu hình trước mảng buffer 65K trong NetManager.Data.Deserialize Prefix, ngăn chặn tình trạng đọc ngắt quãng dữ liệu mạng.
+  + Thêm giới hạn an toàn cho SafeTailDeserialize, ngăn chặn vòng lặp đọc tràn stream khi stream bị lệch hoặc dữ liệu m_adjustedSegments bất thường.
+  + Tự động tái tạo FreeList và cập nhật Loop Limits cho mạng lưới ngay sau khi nạp xong NetManager.
+  + Trang bị khiên chống deadlock cho UnlockManager.Data.Deserialize và ColossalFramework.Threading.Task.Wait trên Main Thread Dispatcher.
+  + Game tải mượt mà 100% qua màn hình Loading Screen Mod.
 
 [h2]Tổng hợp các bản Close Beta trước:[/h2]
+- [b]v5.1.17:[/b] Khôi phục hiển thị toàn diện bảng điều khiển Roads & panel dịch vụ, tối ưu hóa tương thích các bảng mở rộng.
 - [b]v5.1.15-v5.1.16:[/b] Khắc phục triệt để InvalidProgramException LSMR GetLoadQueue, tương thích 100% FPS Booster.
 - [b]v5.1.14:[/b] Khắc phục false-positive sanitizer, thuật toán Floyd cycle detection.
 - [b]v5.1.12-v5.1.13:[/b] SafeTailDeserialize Transpiler Grafting, stream byte sync chuẩn 65K.
@@ -24,5 +26,8 @@
 - [b]v5.1.4-v5.1.7:[/b] NetGrid Cycle Immunity, TransportTool, DivideByZeroException, TLM 64K.
 
 [i]Developed by NgocDuy.[/i]"
-	"changenote"		"v5.1.17 Close Beta: Khắc phục triệt để lỗi không hiển thị danh sách đường (Roads panel) và lỗi FindIt ModException (m_requiredModderPack / CreateButtonPatch.Init)."
+	"changenote"		"v5.1.18 Close Beta:
+- Khắc phục triệt để lỗi hỏng PathUnit & gãy tuyến bus khi Save (WaitForAllPaths không còn timeout cắt ngang sau 1.5s mà đợi progress-based tới khi 4 luồng PathFind xả sạch hàng đợi).
+- Hỗ trợ TransportLine mở rộng >= 256 tuyến (SimulationStepImpl, AutoLineBudget recovery & ImprovedPublicTransport3 compat).
+- Khắc phục lỗi treo Loading Screen Mod khi tải file save 64K mở rộng (NetManager buffer pre-expansion, SafeTail stream alignment & UnlockManager deadlock guard) + tối ưu GC MoreProps & kẹp bounds Building ID cho TM:PE."
 }

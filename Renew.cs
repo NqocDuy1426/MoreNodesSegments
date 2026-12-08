@@ -1895,10 +1895,10 @@ namespace MoreNetworkCapacityRenew
     public class RenewMod : IUserMod
     {
 #if CLOSE_BETA
-        public string Name => "More Nodes/Segments [Close Beta] v5.1.17 by NgocDuy";
-        public string Description => "[Close Beta v5.1.17] Cities: Skylines 1.21.2-f5 full compatibility. Restore roads panel and all service scroll panels, armor GeneratedScrollPanel UI.";
+        public string Name => "More Nodes/Segments [Close Beta] v5.1.18 by NgocDuy";
+        public string Description => "[Close Beta v5.1.18] Fix LSM hang on 64K expanded saves: NetManager buffer pre-expansion, SafeTail stream bound protection, UnlockManager deadlock prevention.";
 #else
-        public string Name => "More Nodes/Segments v5.1.17 by NgocDuy";
+        public string Name => "More Nodes/Segments v5.1.18 by NgocDuy";
         public string Description => "Expands network node and segment capacity to 64K with extreme simulation FPS. Fully compatible with Cities: Skylines 1.21.2-f5 and FPS Booster. SafeTailDeserialize stream sync, NetGrid cycle immunity, EightyOne2 electricity shield, universal public transport armor, GeneratedScrollPanel UI armor & Mac/Windows stability. Renewed by NgocDuy.";
 #endif
 
@@ -2932,6 +2932,62 @@ namespace MoreNetworkCapacityRenew
                 catch (Exception ex)
                 {
                     UnityEngine.Debug.LogWarning("[MoreNetworkCapacityRenew] Error patching TrafficPriorityManager: " + ex);
+                }
+
+                // Guard TM:PE citizen pathfinding against NetNode IDs (>= 49152) stored in m_targetBuilding / m_sourceBuilding
+                try
+                {
+                    MethodInfo mCitizenBounds = typeof(TMPEPatches).GetMethod(nameof(TMPEPatches.TranspileTMPEBuildingIndexBounds), BindingFlags.Public | BindingFlags.Static);
+                    if (mCitizenBounds != null)
+                    {
+                        HarmonyMethod hBounds = new HarmonyMethod(mCitizenBounds);
+                        int patchedCitizenMethods = 0;
+                        string[] ecimMethods = new string[] { "InternalStartPathFind", "IsAtOutsideConnection" };
+                        Type ecimType = tmpe.GetType("TrafficManager.Manager.Impl.ExtCitizenInstanceManager");
+                        if (ecimType != null)
+                        {
+                            foreach (string mName in ecimMethods)
+                            {
+                                MethodInfo m = ecimType.GetMethod(mName, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly);
+                                if (m != null)
+                                {
+                                    harmony.Patch(m, transpiler: hBounds);
+                                    patchedCitizenMethods++;
+                                }
+                            }
+                        }
+
+                        string[] apmMethods = new string[]
+                        {
+                            "OnCitizenPathFindSuccess",
+                            "OnCitizenPathFindSuccess_CarPath",
+                            "OnCitizenPathFindSuccess_Default",
+                            "OnCitizenPathFindFailure",
+                            "OnCarPathFindFailure"
+                        };
+                        Type apmType = tmpe.GetType("TrafficManager.Manager.Impl.AdvancedParkingManager");
+                        if (apmType != null)
+                        {
+                            foreach (string mName in apmMethods)
+                            {
+                                MethodInfo m = apmType.GetMethod(mName, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly);
+                                if (m != null)
+                                {
+                                    harmony.Patch(m, transpiler: hBounds);
+                                    patchedCitizenMethods++;
+                                }
+                            }
+                        }
+
+                        if (patchedCitizenMethods > 0)
+                        {
+                            UnityEngine.Debug.Log("[MoreNetworkCapacityRenew] Armored " + patchedCitizenMethods + " TM:PE citizen pathfinding method(s) against >=49152 NetNode building-index overflow.");
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    UnityEngine.Debug.LogWarning("[MoreNetworkCapacityRenew] Error armoring TM:PE citizen building index bounds: " + ex);
                 }
 
                 // ========================================================================
@@ -7217,6 +7273,65 @@ namespace MoreNetworkCapacityRenew
             }
         }
 
+        public static ushort SafeClampBuildingId(ushort buildingId)
+        {
+            BuildingManager bm = Singleton<BuildingManager>.exists ? Singleton<BuildingManager>.instance : null;
+            int len = (bm != null && bm.m_buildings != null && bm.m_buildings.m_buffer != null)
+                ? bm.m_buildings.m_buffer.Length
+                : 49152;
+            return buildingId < len ? buildingId : (ushort)0;
+        }
+
+        public static int SafeClampExtBuildingId(int buildingId)
+        {
+            Array arr = TMPECompatibility.s_extBuildingsArray;
+            int len = (arr != null && arr.Length > 0) ? arr.Length : 49152;
+            return (buildingId >= 0 && buildingId < len) ? buildingId : 0;
+        }
+
+        /// <summary>
+        /// Guards TM:PE citizen pathfinding methods against node IDs (&gt;= 49152) stored in
+        /// m_targetBuilding / m_sourceBuilding by clamping out-of-range ToBuilding() and ExtBuildings[] lookups to sentinel 0.
+        /// </summary>
+        public static IEnumerable<CodeInstruction> TranspileTMPEBuildingIndexBounds(IEnumerable<CodeInstruction> instructions)
+        {
+            MethodInfo mClampBuilding = typeof(TMPEPatches).GetMethod(nameof(SafeClampBuildingId), BindingFlags.Public | BindingFlags.Static);
+            MethodInfo mClampExtBuilding = typeof(TMPEPatches).GetMethod(nameof(SafeClampExtBuildingId), BindingFlags.Public | BindingFlags.Static);
+
+            foreach (var inst in instructions)
+            {
+                if (mClampBuilding != null &&
+                    (inst.opcode == OpCodes.Call || inst.opcode == OpCodes.Callvirt) &&
+                    inst.operand is MethodInfo mi &&
+                    mi.Name == "ToBuilding" &&
+                    mi.DeclaringType != null &&
+                    mi.DeclaringType.Name == "BuildingExtensions")
+                {
+                    var clampInst = new CodeInstruction(OpCodes.Call, mClampBuilding) { labels = inst.labels, blocks = inst.blocks };
+                    inst.labels = new List<Label>();
+                    inst.blocks = new List<object>();
+                    yield return clampInst;
+                    yield return inst;
+                    continue;
+                }
+
+                if (mClampExtBuilding != null &&
+                    inst.opcode == OpCodes.Ldelema &&
+                    inst.operand is Type elemType &&
+                    elemType.Name == "ExtBuilding")
+                {
+                    var clampExtInst = new CodeInstruction(OpCodes.Call, mClampExtBuilding) { labels = inst.labels, blocks = inst.blocks };
+                    inst.labels = new List<Label>();
+                    inst.blocks = new List<object>();
+                    yield return clampExtInst;
+                    yield return inst;
+                    continue;
+                }
+
+                yield return inst;
+            }
+        }
+
         public static void GenericArrayCache_Ctor_Prefix(ref int size)
         {
             if (size < MNCConstants.CORE_NET_CAPACITY)
@@ -9064,6 +9179,121 @@ namespace MoreNetworkCapacityRenew
     internal static class GridSanitizerArmor
     {
         public static bool s_morePropsGridDirty = true;
+        private static int s_renderSanitizeCursor = 0;
+        private static readonly System.Collections.Generic.HashSet<uint> s_reusableVisitedProps = new System.Collections.Generic.HashSet<uint>();
+        private static readonly System.Diagnostics.Stopwatch s_renderBudgetStopwatch = new System.Diagnostics.Stopwatch();
+        private static Type s_cachedEpmType;
+        private static PropertyInfo s_cachedEpmInstanceProp;
+        private static FieldInfo s_cachedPropGridField;
+        private static FieldInfo s_cachedPropsField;
+        private static FieldInfo s_cachedNextPropField;
+        private static bool s_morePropsReflectionInit;
+
+        private static bool EnsureMorePropsGridRefs(ref Type epmType, ref object instance, ref uint[] propGrid, ref Array props)
+        {
+            if (!s_morePropsReflectionInit)
+            {
+                s_morePropsReflectionInit = true;
+                foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    if (asm.GetName().Name == "MorePropsBETA" || asm.GetName().Name == "MoreProps")
+                    {
+                        s_cachedEpmType = asm.GetType("MorePropsBETA.ExtendedPropManager") ?? asm.GetType("MoreProps.ExtendedPropManager");
+                        if (s_cachedEpmType != null) break;
+                    }
+                }
+                if (s_cachedEpmType != null)
+                {
+                    s_cachedEpmInstanceProp = s_cachedEpmType.GetProperty("Instance", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                    s_cachedPropGridField = s_cachedEpmType.GetField("m_propGrid32", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                    s_cachedPropsField = s_cachedEpmType.GetField("m_props256k", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                }
+            }
+
+            if (epmType == null) epmType = s_cachedEpmType;
+            if (epmType == null) return false;
+
+            if (instance == null)
+            {
+                PropertyInfo pInst = s_cachedEpmInstanceProp ?? epmType.GetProperty("Instance", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                instance = pInst?.GetValue(null, null);
+                if (instance == null) return false;
+            }
+
+            if (propGrid == null || props == null)
+            {
+                FieldInfo fGrid = s_cachedPropGridField ?? epmType.GetField("m_propGrid32", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                FieldInfo fProps = s_cachedPropsField ?? epmType.GetField("m_props256k", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                if (fGrid == null || fProps == null) return false;
+
+                if (propGrid == null) propGrid = fGrid.GetValue(instance) as uint[];
+                if (props == null) props = fProps.GetValue(instance) as Array;
+                if (propGrid == null || props == null) return false;
+            }
+
+            if (s_cachedNextPropField == null)
+            {
+                Type propInstanceType = props.GetType().GetElementType();
+                s_cachedNextPropField = propInstanceType?.GetField("m_nextGridProp", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            }
+            return s_cachedNextPropField != null;
+        }
+
+        public static void SanitizeMorePropsGridStep(string callerContext, int maxCellsPerFrame = 512, double maxBudgetMs = 1.0)
+        {
+            try
+            {
+                if (!s_morePropsGridDirty) return;
+
+                Type epmType = null;
+                object instance = null;
+                uint[] propGrid = null;
+                Array props = null;
+                if (!EnsureMorePropsGridRefs(ref epmType, ref instance, ref propGrid, ref props) || propGrid.Length == 0)
+                {
+                    s_morePropsGridDirty = false;
+                    s_renderSanitizeCursor = 0;
+                    return;
+                }
+
+                if (s_renderSanitizeCursor < 0 || s_renderSanitizeCursor >= propGrid.Length)
+                {
+                    s_renderSanitizeCursor = 0;
+                }
+
+                s_renderBudgetStopwatch.Reset();
+                s_renderBudgetStopwatch.Start();
+
+                const int chunk = 64;
+                int scanned = 0;
+                while (s_renderSanitizeCursor < propGrid.Length && scanned < maxCellsPerFrame)
+                {
+                    int endCell = System.Math.Min(s_renderSanitizeCursor + chunk, propGrid.Length);
+                    SanitizeMorePropsGridRange(s_renderSanitizeCursor, endCell, callerContext, epmType, instance, propGrid, props);
+                    scanned += (endCell - s_renderSanitizeCursor);
+                    s_renderSanitizeCursor = endCell;
+
+                    if (s_renderBudgetStopwatch.Elapsed.TotalMilliseconds >= maxBudgetMs)
+                    {
+                        break;
+                    }
+                }
+
+                s_renderBudgetStopwatch.Stop();
+
+                if (s_renderSanitizeCursor >= propGrid.Length)
+                {
+                    s_renderSanitizeCursor = 0;
+                    s_morePropsGridDirty = false;
+                }
+            }
+            catch (Exception ex)
+            {
+                s_morePropsGridDirty = false;
+                s_renderSanitizeCursor = 0;
+                SaveSimulationDataSafetyPatch.LogSaveDebug("SanitizeMorePropsGridStep error: " + ex);
+            }
+        }
 
         public static void SanitizeAllGrids(string callerContext)
         {
@@ -9186,30 +9416,15 @@ namespace MoreNetworkCapacityRenew
             try
             {
                 Type epmType = null;
-                foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
-                {
-                    if (asm.GetName().Name == "MorePropsBETA" || asm.GetName().Name == "MoreProps")
-                    {
-                        epmType = asm.GetType("MorePropsBETA.ExtendedPropManager") ?? asm.GetType("MoreProps.ExtendedPropManager");
-                        if (epmType != null) break;
-                    }
-                }
-                if (epmType == null) return;
-
-                PropertyInfo pInstance = epmType.GetProperty("Instance", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
-                object instance = pInstance?.GetValue(null, null);
-                if (instance == null) return;
-
-                FieldInfo fGrid = epmType.GetField("m_propGrid32", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-                FieldInfo fProps = epmType.GetField("m_props256k", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-                if (fGrid == null || fProps == null) return;
-
-                uint[] propGrid = fGrid.GetValue(instance) as uint[];
-                Array props = fProps.GetValue(instance) as Array;
-                if (propGrid == null || props == null) return;
+                object instance = null;
+                uint[] propGrid = null;
+                Array props = null;
+                if (!EnsureMorePropsGridRefs(ref epmType, ref instance, ref propGrid, ref props)) return;
 
                 // Sanitize entire grid (0 to length)
                 SanitizeMorePropsGridRange(0, propGrid.Length, callerContext, epmType, instance, propGrid, props);
+                s_renderSanitizeCursor = 0;
+                s_morePropsGridDirty = false;
             }
             catch (Exception ex)
             {
@@ -9235,43 +9450,12 @@ namespace MoreNetworkCapacityRenew
         {
             try
             {
-                // Get More Props references if not provided
-                if (epmType == null || instance == null || propGrid == null || props == null)
+                if (!EnsureMorePropsGridRefs(ref epmType, ref instance, ref propGrid, ref props))
                 {
-                    if (epmType == null)
-                    {
-                        foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
-                        {
-                            if (asm.GetName().Name == "MorePropsBETA" || asm.GetName().Name == "MoreProps")
-                            {
-                                epmType = asm.GetType("MorePropsBETA.ExtendedPropManager") ?? asm.GetType("MoreProps.ExtendedPropManager");
-                                if (epmType != null) break;
-                            }
-                        }
-                        if (epmType == null) return 0;
-                    }
-
-                    if (instance == null)
-                    {
-                        PropertyInfo pInstance = epmType.GetProperty("Instance", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
-                        instance = pInstance?.GetValue(null, null);
-                        if (instance == null) return 0;
-                    }
-
-                    if (propGrid == null || props == null)
-                    {
-                        FieldInfo fGrid = epmType.GetField("m_propGrid32", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-                        FieldInfo fProps = epmType.GetField("m_props256k", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-                        if (fGrid == null || fProps == null) return 0;
-
-                        propGrid = fGrid.GetValue(instance) as uint[];
-                        props = fProps.GetValue(instance) as Array;
-                        if (propGrid == null || props == null) return 0;
-                    }
+                    return 0;
                 }
 
-                Type propInstanceType = props.GetType().GetElementType();
-                FieldInfo fNext = propInstanceType.GetField("m_nextGridProp", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                FieldInfo fNext = s_cachedNextPropField;
                 if (fNext == null) return 0;
 
                 int cycleBrokenCount = 0;
@@ -9281,9 +9465,8 @@ namespace MoreNetworkCapacityRenew
                 startCell = System.Math.Max(0, startCell);
                 endCell = System.Math.Min(propGrid.Length, endCell);
 
-                // Node revisit tracking for cycle detection
-                // Using HashSet for O(1) lookup - requirements 3.4, 3.5
-                var visitedNodes = new System.Collections.Generic.HashSet<uint>();
+                // Reuse static HashSet to avoid per-frame GC allocations on Render Thread
+                var visitedNodes = s_reusableVisitedProps;
 
                 // Process cells in range
                 for (int i = startCell; i < endCell; i++)
@@ -12028,6 +12211,7 @@ namespace MoreNetworkCapacityRenew
                 EnsureImprovedPublicTransportBuffers(context);
                 EnsureTransferManagerBuffers(context);
                 EnsureImpatientCommutersBuffers(context);
+                TransportLineCompatibility.EnsureAutoLineBudgetCompatibility(context);
                 SynchronizeMorePathUnits(context);
                 EnsureEightyOne2Patched();
                 Harmonize81Tiles();
@@ -15780,6 +15964,55 @@ namespace MoreNetworkCapacityRenew
                 {
                     UnityEngine.Debug.Log("[MoreNetworkCapacityRenew] Error patching TransportLineAI.CheckSegmentProblems: " + ex);
                 }
+
+                // 9. Patch TransportManager.SimulationStepImpl (Fix dead >=256 lines in MoreTransportLines)
+                try
+                {
+                    MethodInfo tmSimStep = typeof(TransportManager).GetMethod("SimulationStepImpl", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance, null, new Type[] { typeof(int) }, null);
+                    MethodInfo tmSimPost = typeof(TransportLineCompatibility).GetMethod(nameof(TransportManager_SimulationStepImpl_Postfix), BindingFlags.Public | BindingFlags.Static);
+                    if (tmSimStep != null && tmSimPost != null)
+                    {
+                        harmony.Patch(tmSimStep, postfix: new HarmonyMethod(tmSimPost));
+                        UnityEngine.Debug.Log("[MoreNetworkCapacityRenew] Patched TransportManager.SimulationStepImpl to step expanded transport lines (>=256) at 256-frame cadence.");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    UnityEngine.Debug.Log("[MoreNetworkCapacityRenew] Error patching TransportManager.SimulationStepImpl: " + ex);
+                }
+
+                // 10. Expand remaining hardcoded 256 line-index loops (TransportTool.EnsureTempLine, BarChartBar.TouristPercentageInSightseeingBuses)
+                try
+                {
+                    s_transportHarmony = harmony;
+                    MethodInfo transLoop = typeof(TransportLineCompatibility).GetMethod(nameof(TranspileTransportLineLoop256), BindingFlags.Public | BindingFlags.Static);
+                    if (transLoop != null)
+                    {
+                        MethodInfo ensureTemp = typeof(TransportTool).GetMethod("EnsureTempLine", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance);
+                        if (ensureTemp != null)
+                        {
+                            harmony.Patch(ensureTemp, transpiler: new HarmonyMethod(transLoop));
+                            UnityEngine.Debug.Log("[MoreNetworkCapacityRenew] Patched TransportTool.EnsureTempLine to scan full active transport line capacity.");
+                        }
+
+                        MethodInfo sightingBar = typeof(BarChartBar).GetMethod("TouristPercentageInSightseeingBuses", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static);
+                        if (sightingBar != null)
+                        {
+                            harmony.Patch(sightingBar, transpiler: new HarmonyMethod(transLoop));
+                            UnityEngine.Debug.Log("[MoreNetworkCapacityRenew] Patched BarChartBar.TouristPercentageInSightseeingBuses to scan full active transport line capacity.");
+                        }
+                    }
+
+                    // 11. AutoLineBudget compatibility (expand 256 cap -> 1024 & guard active line budget >= 50%)
+                    EnsureAutoLineBudgetCompatibility("Apply");
+
+                    // 12. TouristAI.SetTarget node-index bounds safety (m_nodes up to 65K vs m_buildings 49K)
+                    PatchTouristAISetTarget(harmony);
+                }
+                catch (Exception ex)
+                {
+                    UnityEngine.Debug.Log("[MoreNetworkCapacityRenew] Error patching expanded line loops (>=256): " + ex);
+                }
             }
             catch (Exception ex)
             {
@@ -16021,32 +16254,87 @@ namespace MoreNetworkCapacityRenew
                                ?? t.GetField("m_calculating", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
                 FieldInfo fTerm = t.GetField("terminated_", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
                                ?? t.GetField("m_terminated", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                FieldInfo fCount = t.GetField("queuedPathCount_", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
+                                ?? t.GetField("m_queuedPathCount", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
 
                 if (fLock == null) return;
                 object lockObj = fLock.GetValue(pf);
                 if (lockObj == null) return;
 
-                if (!System.Threading.Monitor.TryEnter(lockObj, 2000))
+                // Retry lock acquisition cleanly up to 60s instead of bailing out at 2s while pathfinders still mutate PathUnits.
+                bool lockTaken = false;
+                var lockSw = System.Diagnostics.Stopwatch.StartNew();
+                while (!lockTaken && lockSw.ElapsedMilliseconds < 60000)
                 {
-                    SaveSimulationDataSafetyPatch.LogSaveDebug("SafeWaitForAllPaths: lock timeout on " + t.Name + ", skipping wait safely.");
+                    if (fTerm != null && Convert.ToBoolean(fTerm.GetValue(pf))) return;
+                    lockTaken = System.Threading.Monitor.TryEnter(lockObj, 500);
+                }
+
+                if (!lockTaken)
+                {
+                    SaveSimulationDataSafetyPatch.LogSaveDebug("SafeWaitForAllPaths: lock timeout after 60s on " + t.Name + ", skipping wait safely.");
                     return;
                 }
 
                 try
                 {
-                    int loop = 0;
-                    while (loop++ < 15)
+                    // Progress-based wait: never abort a legitimate large path queue drain (e.g. 12k+ paths taking ~50s)
+                    // at a fixed 1.5s cutoff; only break if worker threads stop making ANY progress for 30s (or hit 10m cap).
+                    const long maxStallMs = 30000;
+                    const long maxTotalMs = 600000;
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    long lastProgressMs = 0;
+                    long lastLogMs = 0;
+                    uint lastFirst = fFirst != null ? Convert.ToUInt32(fFirst.GetValue(pf)) : 0u;
+                    uint lastCalc = fCalc != null ? Convert.ToUInt32(fCalc.GetValue(pf)) : 0u;
+                    int lastCount = fCount != null ? Convert.ToInt32(fCount.GetValue(pf)) : -1;
+
+                    while (true)
                     {
-                        uint qFirst = fFirst != null ? Convert.ToUInt32(fFirst.GetValue(pf)) : 0;
-                        uint calc = fCalc != null ? Convert.ToUInt32(fCalc.GetValue(pf)) : 0;
+                        uint qFirst = fFirst != null ? Convert.ToUInt32(fFirst.GetValue(pf)) : 0u;
+                        uint calc = fCalc != null ? Convert.ToUInt32(fCalc.GetValue(pf)) : 0u;
                         bool term = fTerm != null && Convert.ToBoolean(fTerm.GetValue(pf));
+                        int qCount = fCount != null ? Convert.ToInt32(fCount.GetValue(pf)) : -1;
 
                         if (term || (qFirst == 0 && calc == 0))
                         {
                             break;
                         }
 
-                        System.Threading.Monitor.Wait(lockObj, 100);
+                        long nowMs = sw.ElapsedMilliseconds;
+                        if (qFirst != lastFirst || calc != lastCalc || qCount != lastCount)
+                        {
+                            lastProgressMs = nowMs;
+                            lastFirst = qFirst;
+                            lastCalc = calc;
+                            lastCount = qCount;
+                        }
+
+                        if (nowMs - lastProgressMs >= maxStallMs)
+                        {
+                            SaveSimulationDataSafetyPatch.LogSaveDebug(
+                                string.Format("SafeWaitForAllPaths: {0} stalled with zero progress for {1}ms (qFirst={2}, calc={3}, count={4}); releasing wait.",
+                                    t.Name, nowMs - lastProgressMs, qFirst, calc, qCount));
+                            break;
+                        }
+
+                        if (nowMs >= maxTotalMs)
+                        {
+                            SaveSimulationDataSafetyPatch.LogSaveDebug(
+                                string.Format("SafeWaitForAllPaths: {0} reached {1}ms cap (qFirst={2}, calc={3}); releasing wait.",
+                                    t.Name, nowMs, qFirst, calc));
+                            break;
+                        }
+
+                        if (nowMs - lastLogMs >= 5000)
+                        {
+                            lastLogMs = nowMs;
+                            SaveSimulationDataSafetyPatch.LogSaveDebug(
+                                string.Format("SafeWaitForAllPaths: waiting for active drain on {0} ({1}ms elapsed, qFirst={2}, calc={3})...",
+                                    t.Name, nowMs, qFirst, calc));
+                        }
+
+                        System.Threading.Monitor.Wait(lockObj, 200);
                     }
                 }
                 finally
@@ -17609,6 +17897,286 @@ namespace MoreNetworkCapacityRenew
             }
         }
 
+        private static bool s_loggedExpandedLineSimError = false;
+
+        /// <summary>
+        /// Vanilla TransportManager.SimulationStepImpl masks frameIndex &amp; 255 and only ticks lines 0..255.
+        /// MoreTransportLines expands m_lines (e.g. 1024) without patching SimulationStepImpl, leaving all lines &gt;= 256
+        /// unable to spawn vehicles, update lengths/intervals, or aggregate passenger stats.
+        /// </summary>
+        public static void TransportManager_SimulationStepImpl_Postfix(TransportManager __instance, int subStep)
+        {
+            if (subStep == 0 || __instance == null || __instance.m_lines == null || __instance.m_lines.m_buffer == null)
+            {
+                return;
+            }
+
+            TransportLine[] buffer = __instance.m_lines.m_buffer;
+            int limit = (int)Math.Min((uint)buffer.Length, __instance.m_lines.m_size);
+            if (limit <= 256)
+            {
+                return;
+            }
+
+            uint frameIndex = Singleton<SimulationManager>.exists
+                ? Singleton<SimulationManager>.instance.m_currentFrameIndex
+                : 0u;
+            int slot = (int)(frameIndex & 255u);
+
+            // Step expanded lines at exact vanilla cadence (once per 256 frames, preserving 3840..4095 stat rollup alignment).
+            for (int i = slot + 256; i < limit; i += 256)
+            {
+                TransportLine.Flags flags = buffer[i].m_flags;
+                if ((flags & (TransportLine.Flags.Created | TransportLine.Flags.Deleted)) == TransportLine.Flags.Created &&
+                    buffer[i].Info != null)
+                {
+                    try
+                    {
+                        buffer[i].SimulationStep((ushort)i);
+                    }
+                    catch (Exception ex)
+                    {
+                        if (!s_loggedExpandedLineSimError)
+                        {
+                            s_loggedExpandedLineSimError = true;
+                            UnityEngine.Debug.LogWarning("[MoreNetworkCapacityRenew] Expanded line SimulationStep error (line " + i + "): " + ex);
+                        }
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Returns active transport line capacity dynamically so vanilla-sized saves stay 256 and expanded saves use full capacity.
+        /// </summary>
+        public static int GetActiveTransportLineCapacity()
+        {
+            TransportManager tm = Singleton<TransportManager>.exists ? Singleton<TransportManager>.instance : null;
+            if (tm != null && tm.m_lines != null && tm.m_lines.m_buffer != null)
+            {
+                int limit = (int)Math.Min((uint)tm.m_lines.m_buffer.Length, tm.m_lines.m_size);
+                if (limit >= 256)
+                {
+                    return limit;
+                }
+            }
+            return 256;
+        }
+
+        /// <summary>
+        /// Expands hardcoded 256 upper bounds only when immediately followed by a less-than loop branch.
+        /// Leaves flag bitmasks (256 = Hidden/WaitingPath) and Randomizer bounds untouched.
+        /// </summary>
+        public static IEnumerable<CodeInstruction> TranspileTransportLineLoop256(IEnumerable<CodeInstruction> instructions)
+        {
+            var list = new List<CodeInstruction>(instructions);
+            MethodInfo mCap = typeof(TransportLineCompatibility).GetMethod(nameof(GetActiveTransportLineCapacity), BindingFlags.Public | BindingFlags.Static);
+            if (mCap == null) return list;
+
+            for (int i = 0; i + 1 < list.Count; i++)
+            {
+                var inst = list[i];
+                if (inst.opcode == OpCodes.Ldc_I4 && inst.operand is int val && val == 256)
+                {
+                    OpCode nextOp = list[i + 1].opcode;
+                    if (nextOp == OpCodes.Blt || nextOp == OpCodes.Blt_S || nextOp == OpCodes.Blt_Un || nextOp == OpCodes.Blt_Un_S)
+                    {
+                        list[i] = new CodeInstruction(OpCodes.Call, mCap) { labels = inst.labels, blocks = inst.blocks };
+                    }
+                }
+            }
+            return list;
+        }
+
+        private const ushort MinActiveLineBudgetPercent = 50;
+        private static HarmonyInstance s_transportHarmony = null;
+        private static bool s_autoLineBudgetPatched = false;
+        private static FieldInfo s_albPrevHourField = null;
+        private static int s_lastAlbPrevHour = int.MinValue;
+        private static bool s_touristSetTargetPatched = false;
+
+        /// <summary>
+        /// Ensures Auto Line Budget 21 works with expanded (>=256) transport lines and prevents
+        /// the starvation feedback loop that crushes active line budgets down to 1%..12%.
+        /// </summary>
+        public static void EnsureAutoLineBudgetCompatibility(string context)
+        {
+            try
+            {
+                Type albBehaviourType = null;
+                foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    string asmName = asm.GetName().Name;
+                    if (asmName != null && asmName.StartsWith("AutoLineBudget", StringComparison.OrdinalIgnoreCase))
+                    {
+                        albBehaviourType = asm.GetType("AutoLineBudget.MyBehaviour");
+                        if (albBehaviourType != null) break;
+                    }
+                }
+
+                if (albBehaviourType == null)
+                {
+                    return;
+                }
+
+                if (!s_autoLineBudgetPatched)
+                {
+                    HarmonyInstance harmony = s_transportHarmony ?? HarmonyInstance.Create("MoreNetworkCapacityRenew.AutoLineBudgetCompat");
+                    MethodInfo updateMethod = albBehaviourType.GetMethod("Update", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance);
+                    MethodInfo transLoop = typeof(TransportLineCompatibility).GetMethod(nameof(TranspileTransportLineLoop256), BindingFlags.Public | BindingFlags.Static);
+                    MethodInfo postFix = typeof(TransportLineCompatibility).GetMethod(nameof(AutoLineBudget_Update_Postfix), BindingFlags.Public | BindingFlags.Static);
+                    s_albPrevHourField = albBehaviourType.GetField("prevHour", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance);
+
+                    if (updateMethod != null && transLoop != null && postFix != null)
+                    {
+                        harmony.Patch(updateMethod, transpiler: new HarmonyMethod(transLoop), postfix: new HarmonyMethod(postFix));
+                        s_autoLineBudgetPatched = true;
+                        UnityEngine.Debug.Log("[MoreNetworkCapacityRenew] Patched AutoLineBudget.MyBehaviour.Update (" + context + "): expanded 256 -> active capacity & enforced minimum budget floor (" + MinActiveLineBudgetPercent + "%).");
+                    }
+                }
+
+                if (context == "OnLevelLoaded")
+                {
+                    s_lastAlbPrevHour = int.MinValue;
+                    int recovered = RecoverStarvedLineBudgets(MinActiveLineBudgetPercent);
+                    if (recovered > 0)
+                    {
+                        UnityEngine.Debug.Log("[MoreNetworkCapacityRenew] AutoLineBudget OnLevelLoaded recovery: lifted " + recovered + " starved Complete line budgets up to >= " + MinActiveLineBudgetPercent + "%.");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                UnityEngine.Debug.LogWarning("[MoreNetworkCapacityRenew] EnsureAutoLineBudgetCompatibility error: " + ex.Message);
+            }
+        }
+
+        public static void AutoLineBudget_Update_Postfix(object __instance)
+        {
+            if (__instance == null || s_albPrevHourField == null) return;
+            try
+            {
+                int prevHour = (int)s_albPrevHourField.GetValue(__instance);
+                if (prevHour == s_lastAlbPrevHour)
+                {
+                    return;
+                }
+                s_lastAlbPrevHour = prevHour;
+                RecoverStarvedLineBudgets(MinActiveLineBudgetPercent);
+            }
+            catch
+            {
+            }
+        }
+
+        /// <summary>
+        /// Lifts active Complete lines whose budget is > 0 and below minPercent back up to minPercent.
+        /// Explicitly preserves lines manually paused/zeroed (m_budget == 0).
+        /// </summary>
+        public static int RecoverStarvedLineBudgets(ushort minPercent)
+        {
+            TransportManager tm = Singleton<TransportManager>.exists ? Singleton<TransportManager>.instance : null;
+            if (tm == null || tm.m_lines == null || tm.m_lines.m_buffer == null) return 0;
+
+            TransportLine[] buffer = tm.m_lines.m_buffer;
+            int limit = (int)Math.Min((uint)buffer.Length, tm.m_lines.m_size);
+            int recovered = 0;
+
+            for (int i = 1; i < limit; i++)
+            {
+                TransportLine.Flags flags = buffer[i].m_flags;
+                if ((flags & (TransportLine.Flags.Created | TransportLine.Flags.Deleted | TransportLine.Flags.Complete))
+                    != (TransportLine.Flags.Created | TransportLine.Flags.Complete))
+                {
+                    continue;
+                }
+                if (buffer[i].Info == null)
+                {
+                    continue;
+                }
+                if (buffer[i].m_budget > 0 && buffer[i].m_budget < minPercent)
+                {
+                    buffer[i].m_budget = minPercent;
+                    recovered++;
+                }
+            }
+            return recovered;
+        }
+
+        private static void PatchTouristAISetTarget(HarmonyInstance harmony)
+        {
+            if (s_touristSetTargetPatched || harmony == null) return;
+            try
+            {
+                MethodInfo m = typeof(TouristAI).GetMethod(
+                    "SetTarget",
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
+                    null,
+                    new Type[] { typeof(ushort), typeof(CitizenInstance).MakeByRefType(), typeof(ushort), typeof(bool) },
+                    null);
+                MethodInfo trans = typeof(TransportLineCompatibility).GetMethod(nameof(TranspileTouristAISetTarget), BindingFlags.Public | BindingFlags.Static);
+                if (m != null && trans != null)
+                {
+                    harmony.Patch(m, transpiler: new HarmonyMethod(trans));
+                    s_touristSetTargetPatched = true;
+                    UnityEngine.Debug.Log("[MoreNetworkCapacityRenew] Patched TouristAI.SetTarget with 65K target node bounds safety.");
+                }
+            }
+            catch (Exception ex)
+            {
+                UnityEngine.Debug.LogWarning("[MoreNetworkCapacityRenew] PatchTouristAISetTarget error: " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// Safely resolves CitizenInstance target position whether TargetIsNode points to NetNode (>= 49152 possible)
+        /// or Building (< 49152), preventing IndexOutOfRangeException when IsRoadConnection evaluates destination district.
+        /// </summary>
+        public static UnityEngine.Vector3 SafeGetCitizenTargetPosition(ref CitizenInstance data)
+        {
+            ushort target = data.m_targetBuilding;
+            if ((data.m_flags & CitizenInstance.Flags.TargetIsNode) != 0)
+            {
+                NetManager nm = Singleton<NetManager>.exists ? Singleton<NetManager>.instance : null;
+                if (nm != null && nm.m_nodes != null && nm.m_nodes.m_buffer != null && target < nm.m_nodes.m_buffer.Length)
+                {
+                    return nm.m_nodes.m_buffer[target].m_position;
+                }
+                return UnityEngine.Vector3.zero;
+            }
+
+            BuildingManager bm = Singleton<BuildingManager>.exists ? Singleton<BuildingManager>.instance : null;
+            if (bm != null && bm.m_buildings != null && bm.m_buildings.m_buffer != null && target < bm.m_buildings.m_buffer.Length)
+            {
+                return bm.m_buildings.m_buffer[target].m_position;
+            }
+            return UnityEngine.Vector3.zero;
+        }
+
+        public static IEnumerable<CodeInstruction> TranspileTouristAISetTarget(IEnumerable<CodeInstruction> instructions)
+        {
+            var list = new List<CodeInstruction>(instructions);
+            MethodInfo safeGetPos = typeof(TransportLineCompatibility).GetMethod(nameof(SafeGetCitizenTargetPosition), BindingFlags.Public | BindingFlags.Static);
+            if (safeGetPos == null) return list;
+
+            for (int i = 0; i + 6 < list.Count; i++)
+            {
+                if (list[i + 1].opcode == OpCodes.Ldfld && list[i + 1].operand is FieldInfo f1 && f1.Name == "m_buildings" &&
+                    list[i + 2].opcode == OpCodes.Ldfld && list[i + 2].operand is FieldInfo f2 && f2.Name == "m_buffer" &&
+                    list[i + 4].opcode == OpCodes.Ldfld && list[i + 4].operand is FieldInfo f3 && f3.Name == "m_targetBuilding" &&
+                    list[i + 5].opcode == OpCodes.Ldelema &&
+                    list[i + 6].opcode == OpCodes.Ldfld && list[i + 6].operand is FieldInfo f4 && f4.Name == "m_position")
+                {
+                    CodeInstruction ldData = new CodeInstruction(list[i + 3].opcode, list[i + 3].operand) { labels = list[i].labels, blocks = list[i].blocks };
+                    list[i] = ldData;
+                    list[i + 1] = new CodeInstruction(OpCodes.Call, safeGetPos);
+                    list.RemoveRange(i + 2, 5);
+                    break;
+                }
+            }
+            return list;
+        }
+
         public static void PrefabCollection_VehicleInfo_BindPrefabs_Prefix()
         {
             try
@@ -18228,7 +18796,94 @@ namespace MoreNetworkCapacityRenew
                 NetManager nm = Singleton<NetManager>.instance;
                 if (nm != null)
                 {
-                    // 1. Pre-allocate m_adjustedSegments to at least 8192 elements (524,288 segments)
+                    // 1. Detect expanded savegame
+                    bool isExpandedSave = ThirdPartyCompatibility.IsSaveGameExpanded();
+                    var sm = Singleton<SimulationManager>.instance;
+                    if (!isExpandedSave && sm != null && sm.m_metaData != null && sm.m_metaData.m_modOverride != null)
+                    {
+                        if (sm.m_metaData.m_modOverride.TryGetValue("User/MoreNetworkCapacity/64K-v1", out bool expVal) && expVal)
+                        {
+                            isExpandedSave = true;
+                        }
+                    }
+
+                    // 2. Prepare MoreNetworkCapacity.Core for loading
+                    try
+                    {
+                        Assembly mncAsm = null;
+                        foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                        {
+                            if (asm.GetName().Name == "MoreNetworkCapacity" || asm.GetName().Name.StartsWith("MoreNetworkCapacity.Core"))
+                            {
+                                mncAsm = asm;
+                                break;
+                            }
+                        }
+
+                        if (mncAsm != null)
+                        {
+                            Type customizerType = mncAsm.GetType("MoreNetworkCapacity.NetManagerCustomizer");
+                            if (customizerType != null)
+                            {
+                                if (isExpandedSave)
+                                {
+                                    MethodInfo mPrep = customizerType.GetMethod("PrepareExpandedSaveForLoad", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                                    if (mPrep != null) mPrep.Invoke(null, new object[] { nm });
+                                }
+                                else
+                                {
+                                    MethodInfo mPrepVan = customizerType.GetMethod("PrepareVanillaSaveForLoad", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                                    if (mPrepVan != null) mPrepVan.Invoke(null, new object[] { nm });
+                                }
+                            }
+
+                            Type desStateType = mncAsm.GetType("MoreNetworkCapacity.NetManagerDeserializeState");
+                            if (desStateType != null)
+                            {
+                                MethodInfo mSetState = desStateType.GetMethod("SetLoadingExpanded", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                                if (mSetState != null) mSetState.Invoke(null, new object[] { isExpandedSave });
+                                FieldInfo fState = desStateType.GetField("_loadingExpanded", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                                if (fState != null) fState.SetValue(null, isExpandedSave);
+                            }
+
+                            if (isExpandedSave)
+                            {
+                                Type metaType = mncAsm.GetType("MoreNetworkCapacity.Metadata");
+                                if (metaType != null)
+                                {
+                                    MethodInfo mSet = metaType.GetMethod("SetExpandedSave", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                                    if (mSet != null) mSet.Invoke(null, null);
+                                }
+                                Type patchStateType = mncAsm.GetType("MoreNetworkCapacity.PatchState");
+                                if (patchStateType != null)
+                                {
+                                    MethodInfo mMark = patchStateType.GetMethod("MarkSaveExpanded", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                                    if (mMark != null) mMark.Invoke(null, null);
+                                }
+                            }
+                        }
+                    }
+                    catch (Exception exMnc)
+                    {
+                        UnityEngine.Debug.LogWarning("[MoreNetworkCapacityRenew] NetManager_Data_Deserialize_Prefix MNC prep error: " + exMnc);
+                    }
+
+                    // 3. Fallback: Guarantee 65,024 capacity for expanded saves
+                    if (isExpandedSave)
+                    {
+                        if (nm.m_nodes == null || nm.m_nodes.m_buffer == null || nm.m_nodes.m_buffer.Length < 65024)
+                        {
+                            nm.m_nodes = new Array16<NetNode>(65024);
+                            nm.m_nodes.CreateItem(out _);
+                        }
+                        if (nm.m_segments == null || nm.m_segments.m_buffer == null || nm.m_segments.m_buffer.Length < 65024)
+                        {
+                            nm.m_segments = new Array16<NetSegment>(65024);
+                            nm.m_segments.CreateItem(out _);
+                        }
+                    }
+
+                    // 4. Pre-allocate m_adjustedSegments to at least 8192 elements (524,288 segments)
                     // In vanilla / MNC Core, m_adjustedSegments was only 576 or 1016 (65024 >> 6).
                     // Saves with 1024 (65536 >> 6) entries caused IndexOutOfRangeException at offset <0x055b5>.
                     if (nm.m_adjustedSegments == null || nm.m_adjustedSegments.Length < 8192)
@@ -18242,7 +18897,7 @@ namespace MoreNetworkCapacityRenew
                         UnityEngine.Debug.Log("[MoreNetworkCapacityRenew] NetManager.Data.Deserialize Prefix: Pre-allocated m_adjustedSegments to 8192 entries ✓");
                     }
 
-                    // 2. Ensure m_updatedNodes and m_updatedSegments have at least 8192 entries
+                    // 5. Ensure m_updatedNodes and m_updatedSegments have at least 8192 entries
                     if (nm.m_updatedNodes == null || nm.m_updatedNodes.Length < 8192)
                     {
                         ulong[] newNodes = new ulong[8192];
@@ -18262,7 +18917,7 @@ namespace MoreNetworkCapacityRenew
                         nm.m_updatedSegments = newSegs;
                     }
 
-                    // 3. Ensure grids are properly sized (270 * 270 = 72900)
+                    // 6. Ensure grids are properly sized (270 * 270 = 72900)
                     if (nm.m_nodeGrid == null || nm.m_nodeGrid.Length < 72900)
                     {
                         nm.m_nodeGrid = new ushort[72900];
@@ -18271,6 +18926,9 @@ namespace MoreNetworkCapacityRenew
                     {
                         nm.m_segmentGrid = new ushort[72900];
                     }
+
+                    UnityEngine.Debug.Log(string.Format("[MoreNetworkCapacityRenew] NetManager.Data.Deserialize Prefix: Network load preparation complete (isExpanded={0}, nodes={1}, segments={2}) ✓",
+                        isExpandedSave, nm.m_nodes != null ? nm.m_nodes.m_buffer.Length : 0, nm.m_segments != null ? nm.m_segments.m_buffer.Length : 0));
                 }
             }
             catch (Exception ex)
@@ -18320,48 +18978,56 @@ namespace MoreNetworkCapacityRenew
                 if (s != null && s.version >= 321)
                 {
                     uint count = s.ReadUInt24();
-                    UnityEngine.Debug.Log(string.Format("[MoreNetworkCapacityRenew] SafeTailDeserialize: Reading {0} adjusted segment entries from stream...", count));
-                    ColossalFramework.IO.EncodedArray.ULong encoded = ColossalFramework.IO.EncodedArray.ULong.BeginRead(s);
-                    try
+                    if (count > 65536)
                     {
-                        if (nm != null)
-                        {
-                            int required = Math.Max((int)count, 8192);
-                            if (nm.m_adjustedSegments == null || nm.m_adjustedSegments.Length < required)
-                            {
-                                ulong[] newAdj = new ulong[Math.Max(required, 65536)];
-                                if (nm.m_adjustedSegments != null)
-                                {
-                                    Array.Copy(nm.m_adjustedSegments, newAdj, Math.Min(nm.m_adjustedSegments.Length, newAdj.Length));
-                                }
-                                nm.m_adjustedSegments = newAdj;
-                            }
-
-                            for (int i = 0; i < count; i++)
-                            {
-                                ulong val = encoded.Read();
-                                if (i < nm.m_adjustedSegments.Length)
-                                {
-                                    nm.m_adjustedSegments[i] = val;
-                                }
-                            }
-
-                            for (int i = (int)count; i < nm.m_adjustedSegments.Length; i++)
-                            {
-                                nm.m_adjustedSegments[i] = 0UL;
-                            }
-                        }
-                        else
-                        {
-                            for (int i = 0; i < count; i++)
-                            {
-                                encoded.Read();
-                            }
-                        }
+                        UnityEngine.Debug.LogWarning(string.Format("[MoreNetworkCapacityRenew] SafeTailDeserialize: Adjusted segments count ({0}) exceeds maximum possible network capacity (65536)! Guarding stream against runaway EOF loop.", count));
+                        count = 0;
                     }
-                    finally
+                    UnityEngine.Debug.Log(string.Format("[MoreNetworkCapacityRenew] SafeTailDeserialize: Reading {0} adjusted segment entries from stream...", count));
+                    if (count > 0)
                     {
-                        encoded.EndRead();
+                        ColossalFramework.IO.EncodedArray.ULong encoded = ColossalFramework.IO.EncodedArray.ULong.BeginRead(s);
+                        try
+                        {
+                            if (nm != null)
+                            {
+                                int required = Math.Max((int)count, 8192);
+                                if (nm.m_adjustedSegments == null || nm.m_adjustedSegments.Length < required)
+                                {
+                                    ulong[] newAdj = new ulong[Math.Max(required, 65536)];
+                                    if (nm.m_adjustedSegments != null)
+                                    {
+                                        Array.Copy(nm.m_adjustedSegments, newAdj, Math.Min(nm.m_adjustedSegments.Length, newAdj.Length));
+                                    }
+                                    nm.m_adjustedSegments = newAdj;
+                                }
+
+                                for (int i = 0; i < count; i++)
+                                {
+                                    ulong val = encoded.Read();
+                                    if (i < nm.m_adjustedSegments.Length)
+                                    {
+                                        nm.m_adjustedSegments[i] = val;
+                                    }
+                                }
+
+                                for (int i = (int)count; i < nm.m_adjustedSegments.Length; i++)
+                                {
+                                    nm.m_adjustedSegments[i] = 0UL;
+                                }
+                            }
+                            else
+                            {
+                                for (int i = 0; i < count; i++)
+                                {
+                                    encoded.Read();
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            encoded.EndRead();
+                        }
                     }
                     UnityEngine.Debug.Log("[MoreNetworkCapacityRenew] SafeTailDeserialize: Adjusted segments stream read complete ✓");
                 }
@@ -18570,6 +19236,40 @@ namespace MoreNetworkCapacityRenew
             catch (Exception ex)
             {
                 UnityEngine.Debug.LogWarning("[MoreNetworkCapacityRenew] SafeTailDeserialize: Post-deserialization check error (non-fatal): " + ex.Message);
+            }
+
+            // 6. Post-deserialize MNC FreeList Rebuild and Loop Limits Update
+            try
+            {
+                if (nm != null)
+                {
+                    Assembly mncAsm = null;
+                    foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                    {
+                        if (asm.GetName().Name == "MoreNetworkCapacity" || asm.GetName().Name.StartsWith("MoreNetworkCapacity.Core"))
+                        {
+                            mncAsm = asm;
+                            break;
+                        }
+                    }
+                    if (mncAsm != null)
+                    {
+                        Type customizerType = mncAsm.GetType("MoreNetworkCapacity.NetManagerCustomizer");
+                        if (customizerType != null)
+                        {
+                            MethodInfo mRebuild = customizerType.GetMethod("RebuildFreeLists", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                            if (mRebuild != null) mRebuild.Invoke(null, new object[] { nm });
+
+                            MethodInfo mUpdateLimits = customizerType.GetMethod("UpdateLoopLimitsForLoadedData", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                            if (mUpdateLimits != null) mUpdateLimits.Invoke(null, new object[] { nm });
+                            UnityEngine.Debug.Log("[MoreNetworkCapacityRenew] SafeTailDeserialize: Rebuilt free lists & updated loop limits ✓");
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                UnityEngine.Debug.LogWarning("[MoreNetworkCapacityRenew] SafeTailDeserialize: RebuildFreeLists error: " + ex.Message);
             }
 
             UnityEngine.Debug.Log("[MoreNetworkCapacityRenew] SafeTailDeserialize: NetManager deserialization complete. Stream is cleanly aligned for subsequent managers ✓");
@@ -20275,10 +20975,11 @@ namespace MoreNetworkCapacityRenew
             try
             {
                 bool goingBack = (vehicleData.m_flags & Vehicle.Flags.GoingBack) != 0;
+                bool isDummy = (vehicleData.m_flags & Vehicle.Flags.DummyTraffic) != 0;
                 BuildingManager bm = Singleton<BuildingManager>.instance;
                 NetManager nm = Singleton<NetManager>.instance;
 
-                if (goingBack)
+                if (goingBack || isDummy)
                 {
                     // Target must be a valid building ID
                     if (bm != null && (vehicleData.m_targetBuilding >= bm.m_buildings.m_buffer.Length || bm.m_buildings.m_buffer[vehicleData.m_targetBuilding].m_flags == 0))
@@ -21682,6 +22383,48 @@ namespace MoreNetworkCapacityRenew
                 UnityEngine.Debug.LogWarning("[MoreNetworkCapacityRenew] GameLoadingArmor: Error patching UnlockManager: " + ex);
             }
 
+            // 1b. UnlockManager.Data.Deserialize stream EOF guard (prevents reading past EOF and deadlocking)
+            try
+            {
+                Type umType = typeof(UnlockManager);
+                Type umDataType = umType.GetNestedType("Data", BindingFlags.Public | BindingFlags.NonPublic);
+                MethodInfo desMethod = umDataType?.GetMethod("Deserialize", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance, null, new Type[] { typeof(ColossalFramework.IO.DataSerializer) }, null);
+                MethodInfo desPre = typeof(GameLoadingArmor).GetMethod(nameof(UnlockManager_Data_Deserialize_Prefix), BindingFlags.Public | BindingFlags.Static);
+                if (desMethod != null && desPre != null)
+                {
+                    harmony.Patch(desMethod, prefix: new HarmonyMethod(desPre) { prioritiy = Harmony.Priority.First });
+                    UnityEngine.Debug.Log("[MoreNetworkCapacityRenew] Patched UnlockManager.Data.Deserialize with stream EOF guard.");
+                }
+            }
+            catch (Exception ex)
+            {
+                UnityEngine.Debug.LogWarning("[MoreNetworkCapacityRenew] GameLoadingArmor: Error patching UnlockManager.Data.Deserialize: " + ex);
+            }
+
+            // 1c. ColossalFramework.Threading.Task.Wait main thread deadlock guard
+            try
+            {
+                MethodInfo waitMethod = null;
+                foreach (var m in typeof(ColossalFramework.Threading.Task).GetMethods(BindingFlags.Public | BindingFlags.Instance))
+                {
+                    if (m.Name == "Wait" && m.GetParameters().Length == 0 && m.ReturnType == typeof(void))
+                    {
+                        waitMethod = m;
+                        break;
+                    }
+                }
+                MethodInfo waitPre = typeof(GameLoadingArmor).GetMethod(nameof(Task_Wait_Prefix), BindingFlags.Public | BindingFlags.Static);
+                if (waitMethod != null && waitPre != null)
+                {
+                    harmony.Patch(waitMethod, prefix: new HarmonyMethod(waitPre) { prioritiy = Harmony.Priority.First });
+                    UnityEngine.Debug.Log("[MoreNetworkCapacityRenew] Patched ColossalFramework.Threading.Task.Wait with main thread deadlock protection.");
+                }
+            }
+            catch (Exception ex)
+            {
+                UnityEngine.Debug.LogWarning("[MoreNetworkCapacityRenew] GameLoadingArmor: Error patching Task.Wait: " + ex);
+            }
+
             // 2. RadioPanel.AssignStationToButton (prevents NullReferenceException on missing/null radio stations)
             try
             {
@@ -21789,10 +22532,9 @@ namespace MoreNetworkCapacityRenew
         {
             try
             {
-                if (GridSanitizerArmor.s_morePropsGridDirty)
+                if (GridSanitizerArmor.s_morePropsGridDirty && !RenderCoordinator.IsHotSwapActive())
                 {
-                    GridSanitizerArmor.s_morePropsGridDirty = false;
-                    GridSanitizerArmor.SanitizeMorePropsGrid("EndRenderingImplPostfix");
+                    GridSanitizerArmor.SanitizeMorePropsGridStep("EndRenderingImplPostfix", 512, 1.0);
                 }
             }
             catch { }
@@ -21838,6 +22580,74 @@ namespace MoreNetworkCapacityRenew
             {
                 triggerCount = 0;
             }
+        }
+
+        [HarmonyPriority(Priority.First)]
+        public static bool UnlockManager_Data_Deserialize_Prefix(ColossalFramework.IO.DataSerializer s)
+        {
+            try
+            {
+                if (s == null) return false;
+                var fiStream = typeof(ColossalFramework.IO.DataSerializer).GetField("m_stream", BindingFlags.NonPublic | BindingFlags.Instance);
+                Stream st = fiStream != null ? (Stream)fiStream.GetValue(s) : null;
+                if (st != null && st.Position >= st.Length)
+                {
+                    UnityEngine.Debug.LogWarning("[MoreNetworkCapacityRenew] UnlockManager.Data.Deserialize: Stream is at EOF. Skipping scenario triggers deserialize to prevent deadlock.");
+                    return false;
+                }
+            }
+            catch (Exception ex)
+            {
+                UnityEngine.Debug.LogWarning("[MoreNetworkCapacityRenew] UnlockManager_Data_Deserialize_Prefix error: " + ex);
+            }
+            return true;
+        }
+
+        [HarmonyPriority(Priority.First)]
+        public static bool Task_Wait_Prefix(ColossalFramework.Threading.Task __instance)
+        {
+            try
+            {
+                if (__instance == null) return false;
+
+                // Check if running on main thread dispatcher
+                if (ColossalFramework.Threading.Dispatcher.currentSafe != null &&
+                    ColossalFramework.Threading.Dispatcher.currentSafe == ColossalFramework.Threading.Dispatcher.mainSafe)
+                {
+                    if (__instance.hasEnded)
+                    {
+                        return false;
+                    }
+
+                    // Pump tasks on the main dispatcher so dispatched tasks can execute
+                    try
+                    {
+                        ColossalFramework.Threading.Dispatcher.mainSafe?.ProcessTasks();
+                    }
+                    catch { }
+
+                    if (__instance.hasEnded)
+                    {
+                        return false;
+                    }
+
+                    // Timeout wait instead of infinite blocking
+                    var fiEnded = typeof(ColossalFramework.Threading.Task).GetField("m_EndedEvent", BindingFlags.NonPublic | BindingFlags.Instance);
+                    if (fiEnded != null && fiEnded.GetValue(__instance) is ManualResetEvent ev)
+                    {
+                        if (!ev.WaitOne(200))
+                        {
+                            UnityEngine.Debug.LogWarning("[MoreNetworkCapacityRenew] Task.Wait deadlock guard: Timed out waiting on main thread task. Breaking deadlock safely.");
+                        }
+                    }
+                    return false; // Skip vanilla infinite WaitOne()
+                }
+            }
+            catch (Exception ex)
+            {
+                UnityEngine.Debug.LogWarning("[MoreNetworkCapacityRenew] Task_Wait_Prefix error: " + ex);
+            }
+            return true;
         }
 
         [HarmonyPriority(Priority.First)]
@@ -25329,7 +26139,7 @@ namespace MoreNetworkCapacityRenew
         /// Hot-Swap is used for Move It compatibility and requires sanitization delay.
         /// </summary>
         /// <returns>True if Hot-Swap is active, false otherwise</returns>
-        private static bool IsHotSwapActive()
+        internal static bool IsHotSwapActive()
         {
             if (!CoordinationManager.IsMorePropsActive)
                 return false;
@@ -25603,14 +26413,12 @@ namespace MoreNetworkCapacityRenew
                     // Don't set dirty flag when Hot-Swap is active
                     return;
                 }
-                
-                // Set dirty flag for grid sanitization (Req 5.3)
-                // This flag will be checked by GridSanitizerArmor to trigger sanitization
-                GridSanitizerArmor.s_morePropsGridDirty = true;
-                
-                if (ConfigManager.CurrentConfig.EnableDebugLogging)
+
+                // Do NOT mark dirty every frame unconditionally: MoreProps_AddToGrid32_Prefix sets
+                // s_morePropsGridDirty only when m_propGrid32 actually mutates.
+                if (GridSanitizerArmor.s_morePropsGridDirty)
                 {
-                    UnityEngine.Debug.Log("[RenderCoordinator] EndRenderingImpl postfix executed - More Props rendering complete, dirty flag set");
+                    GridSanitizerArmor.SanitizeMorePropsGridStep("RenderCoordinator.EndRenderingImplPostfix", 512, 1.0);
                 }
             }
             finally
